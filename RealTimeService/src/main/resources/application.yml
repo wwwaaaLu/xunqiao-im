@@ -1,0 +1,46 @@
+spring:
+  application:
+    name: RealTimeService
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: "${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/infinitechat?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai}"
+    username: "${MYSQL_USER:im_app}"
+    password: "${MYSQL_PASSWORD}"
+  data:
+    redis:
+      database: 2
+      host: "${REDIS_HOST:127.0.0.1}"
+      port: "${REDIS_PORT:6379}"
+      password: "${REDIS_PASSWORD:}"
+      timeout: 30000
+  kafka:
+    bootstrap-servers: "${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}"
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 3
+    consumer:
+      group-id: infinite-chat-push-group                # 消费者组 ID
+      auto-offset-reset: earliest       # earliest / latest / none
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: true          # 是否自动提交 offset
+      auto-commit-interval: 1000        # 自动提交间隔（毫秒）
+  cloud:
+    nacos:
+      discovery:
+        server-addr: "${NACOS_SERVER_ADDR:127.0.0.1:8848}"
+        metadata:
+          websocket-port: "${netty.websocket-port}"
+
+
+server:
+  port: 8102
+
+netty:
+  websocket-port: "${NETTY_WEBSOCKET_PORT:9101}"
+
+snowflake:
+  workerId: 1
+  datacenterId: 1

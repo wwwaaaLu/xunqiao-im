@@ -1,0 +1,20 @@
+spring:
+  data:
+    redis:
+      host: "${REDIS_HOST:127.0.0.1}"
+      port: "${REDIS_PORT:6379}"
+      password: "${REDIS_PASSWORD:}"
+      ttl: 3600
+      timeout: 30000
+
+pgvector:
+  database: "${PGVECTOR_DATABASE:im_ai}"
+  host: "${PGVECTOR_HOST:127.0.0.1}"
+  port: "${PGVECTOR_PORT:5432}"
+  user: "${PGVECTOR_USER:im_ai_app}"
+  password: "${PGVECTOR_PASSWORD}"
+  table: "${PGVECTOR_TABLE:im_ai_embedding}"
+
+
+rag:
+  docs-path: "${RAG_DOCS_PATH:./AiService/src/main/resources/docs}"
