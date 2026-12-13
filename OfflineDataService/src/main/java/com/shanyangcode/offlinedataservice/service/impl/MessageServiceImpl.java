@@ -21,6 +21,7 @@ import com.shanyangcode.offlinedataservice.model.dto.OfflineMessageRequest;
 import com.shanyangcode.offlinedataservice.model.dto.SessionSummaryRequest;
 import com.shanyangcode.offlinedataservice.model.entity.Message;
 import com.shanyangcode.offlinedataservice.service.MessageService;
+import com.shanyangcode.offlinedataservice.util.MessageTime;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -73,7 +74,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         Long userId = request.getUserId();
         Long offlineTime = request.getOfflineTime();
 
-        if (userId == null || offlineTime == null) {
+        if (userId == null || offlineTime == null || offlineTime >= System.currentTimeMillis()) {
             return Collections.emptyMap();
         }
 
@@ -121,7 +122,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         }
 
         // 按时间正序（旧消息在前）
-        result.sort(Comparator.comparing(MessageResponse::getCreatedTime));
+        result.sort(Comparator.comparingLong(message -> Long.parseLong(message.getCreatedTime())));
         return result;
     }
 
@@ -134,17 +135,23 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         Set<String> messageJsonSet = stringRedisTemplate.opsForZSet()
                 .rangeByScore(key, afterTime + 1, Double.MAX_VALUE);
 
+        return decodeHotMessages(messageJsonSet);
+    }
+
+
+    private List<MessageResponse> decodeHotMessages(Set<String> messageJsonSet) {
         if (messageJsonSet == null || messageJsonSet.isEmpty()) {
             return Collections.emptyList();
         }
 
         List<MessageResponse> messages = new ArrayList<>();
         for (String json : messageJsonSet) {
-            messages.add(JSON.parseObject(json, MessageResponse.class));
+            MessageResponse message = JSON.parseObject(json, MessageResponse.class);
+            message.setCreatedTime(Long.toString(MessageTime.toMillis(message.getCreatedTime())));
+            messages.add(message);
         }
         return messages;
     }
-
 
     // ==================== 数据转换 ====================
 
@@ -161,7 +168,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
             response.setSenderId(msg.getSenderId());
             response.setType(msg.getType());
             response.setSessionType(msg.getSessionType());
-            // MySQL 的 Date 转时间戳字符串，保持和 Redis 数据格式一致
+            // 冷热查询统一返回毫秒时间戳字符串
             response.setCreatedTime(String.valueOf(msg.getCreatedTime().getTime()));
 
             MessageBody body = new MessageBody();
@@ -181,7 +188,8 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         QueryWrapper<Message> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("session_id", sessionId)
                 .gt("created_time", new Date(afterTime))
-                .lt("created_time", new Date(beforeTime))
+                // Canal 从 ZSet 移除 <= 分界点的记录，冷查询必须包含该毫秒。
+                .le("created_time", new Date(beforeTime))
                 .orderByAsc("created_time");
 
         List<Message> messages = messageMapper.selectList(queryWrapper);
@@ -196,7 +204,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         Long beforeTime = request.getBeforeTime();
         int limit = request.getLimit() != null ? request.getLimit() : CommonConstant.DEFAULT_LIMIT;
 
-        if (sessionId == null || beforeTime == null) {
+        if (sessionId == null || beforeTime == null || limit <= 0) {
             return Collections.emptyList();
         }
 
@@ -208,43 +216,35 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
         // 1. 如果 beforeTime 在热数据范围内，先查 Redis
         if (beforeTime > hotBoundary) {
-            List<MessageResponse> redisMessages = getMessagesFromRedisBefore(sessionId, beforeTime, limit);
+            List<MessageResponse> redisMessages = getMessagesFromRedisBefore(sessionId, hotBoundary, beforeTime, limit);
             result.addAll(redisMessages);
         }
 
         // 2. Redis 不够，再查 MySQL
         if (result.size() < limit) {
             int remaining = limit - result.size();
-            // MySQL 查询的 beforeTime：取 Redis 最早消息的时间，或者原始 beforeTime
-            long mysqlBeforeTime = beforeTime > hotBoundary ? hotBoundary : beforeTime;
+            // 冷数据 <= 分界点，两路查询都严格早于翻页游标。
+            long mysqlBeforeTime = Math.min(beforeTime, hotBoundary + 1);
 
             List<MessageResponse> mysqlMessages = getMessagesFromMySQLBefore(sessionId, mysqlBeforeTime, remaining);
             result.addAll(mysqlMessages);
         }
 
         // 按时间倒序（新消息在前，符合往上翻页的习惯）
-        result.sort(Comparator.comparing(MessageResponse::getCreatedTime).reversed());
+        result.sort(Comparator.comparingLong((MessageResponse m) -> Long.parseLong(m.getCreatedTime())).reversed());
         return result;
     }
 
     /**
      * 从 Redis 获取指定时间之前的消息
      */
-    private List<MessageResponse> getMessagesFromRedisBefore(Long sessionId, long beforeTime, int limit) {
+    private List<MessageResponse> getMessagesFromRedisBefore(Long sessionId, long hotBoundary, long beforeTime, int limit) {
         String key = CommonConstant.SESSION_KEY_REDIS + sessionId;
-        // [0, beforeTime) 左闭右开
+        // (hotBoundary, beforeTime)，避开尚未清理的旧 ZSet 成员
         Set<String> messageJsonSet = stringRedisTemplate.opsForZSet()
-                .reverseRangeByScore(key, 0, beforeTime - 1, 0, limit);
+                .reverseRangeByScore(key, hotBoundary + 1, beforeTime - 1, 0, limit);
 
-        if (messageJsonSet == null || messageJsonSet.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        List<MessageResponse> messages = new ArrayList<>();
-        for (String json : messageJsonSet) {
-            messages.add(JSON.parseObject(json, MessageResponse.class));
-        }
-        return messages;
+        return decodeHotMessages(messageJsonSet);
     }
 
     /**

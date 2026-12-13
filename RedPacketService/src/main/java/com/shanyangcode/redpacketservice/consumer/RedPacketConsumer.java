@@ -1,14 +1,12 @@
 package com.shanyangcode.redpacketservice.consumer;
 
-import java.util.Map;
-
 import com.shanyangcode.redpacketservice.config.KafkaConfig;
 import com.shanyangcode.redpacketservice.constant.KafkaConstant;
 import com.shanyangcode.redpacketservice.service.RedPacketService;
 
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -20,11 +18,10 @@ import org.springframework.stereotype.Component;
  * @author shanyangcode
  */
 @Component
-@Slf4j
+@RequiredArgsConstructor
 public class RedPacketConsumer {
 
-    @Autowired
-    private RedPacketService redPacketService;
+    private final RedPacketService redPacketService;
 
     /**
      * 消费红包领取事件
@@ -51,29 +48,23 @@ public class RedPacketConsumer {
     @KafkaListener(
             topics = KafkaConfig.TOPIC_REDPACKET_RECEIVE,
             groupId = KafkaConstant.GROUP_RECEIVE_HANDLER,
+            properties = "auto.offset.reset=earliest",
             concurrency = KafkaConstant.DEFAULT_CONCURRENCY
     )
     public void handleRedPacketReceive(String message) {
-        try {
-            log.info("收到红包领取事件: {}", message);
+        // 解析和结算异常必须传给容器，事务成功或确认是重复事件后才返回。
+        JSONObject event = JSONUtil.parseObj(message);
+        redPacketService.handleRedPacketReceive(
+                positiveLong(event, "userId"), positiveLong(event, "redPacketId"),
+                positiveLong(event, "receivedAmount"), positiveLong(event, "receiveTime"));
+    }
 
-            // 解析消息
-            Map<String, Object> eventData = JSONUtil.toBean(message, Map.class);
-            Long userId = Long.parseLong(eventData.get("userId").toString());
-            Long redPacketId = Long.parseLong(eventData.get("redPacketId").toString());
-            Long receivedAmount = Long.parseLong(eventData.get("receivedAmount").toString());
-            Long receiveTime = Long.parseLong(eventData.get("receiveTime").toString());
-
-            // 调用服务层处理领取记录
-            redPacketService.handleRedPacketReceive(userId, redPacketId, receivedAmount, receiveTime);
-
-            log.info("红包领取事件处理成功，红包ID: {}, 用户ID: {}", redPacketId, userId);
-
-        } catch (Exception e) {
-            log.error("处理红包领取事件失败: {}", message, e);
-            // 注意：这里可以根据需要决定是否抛出异常来触发重试
-            // 如果抛出异常，Kafka会根据配置进行重试
+    private static long positiveLong(JSONObject event, String field) {
+        long value = Long.parseLong(event.getStr(field));
+        if (value <= 0) {
+            throw new IllegalArgumentException("Invalid " + field);
         }
+        return value;
     }
 
     /**
@@ -97,23 +88,10 @@ public class RedPacketConsumer {
     @KafkaListener(
             topics = KafkaConfig.TOPIC_REDPACKET_COMPLETED,
             groupId = KafkaConstant.GROUP_COMPLETED_HANDLER,
+            properties = "auto.offset.reset=earliest",
             concurrency = KafkaConstant.DEFAULT_CONCURRENCY
     )
     public void handleRedPacketCompleted(String message) {
-        try {
-            log.info("收到红包领完事件: {}", message);
-
-            // 解析消息
-            Map<String, Object> eventData = JSONUtil.toBean(message, Map.class);
-            Long redPacketId = Long.parseLong(eventData.get("redPacketId").toString());
-
-            // 调用服务层处理领完事件
-            redPacketService.handleRedPacketCompleted(redPacketId);
-
-            log.info("红包领完事件处理成功，红包ID: {}", redPacketId);
-
-        } catch (Exception e) {
-            log.error("处理红包领完事件失败: {}", message, e);
-        }
+        redPacketService.handleRedPacketCompleted(positiveLong(JSONUtil.parseObj(message), "redPacketId"));
     }
 }

@@ -5,6 +5,8 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.FixedBackOff;
 
 /**
  * Kafka 配置类
@@ -33,6 +35,20 @@ public class KafkaConfig {
      * 红包过期事件主题
      */
     public static final String TOPIC_REDPACKET_EXPIRATION = "redpacket-expiration-topic";
+
+    /**
+     * 结算失败时保留失败位点。不可重试异常也不能走默认的仅记录后跳过逻辑。
+     * 持续失败会阻塞消费，需要排查数据或恢复依赖后再处理。
+     */
+    @Bean
+    public DefaultErrorHandler redPacketErrorHandler() {
+        DefaultErrorHandler handler = new DefaultErrorHandler((record, failure) -> {
+            throw new IllegalStateException("Unsettled event at " + record.topic() + "-"
+                    + record.partition() + "@" + record.offset(), failure);
+        }, new FixedBackOff(2000L, FixedBackOff.UNLIMITED_ATTEMPTS));
+        handler.setAckAfterHandle(false);
+        return handler;
+    }
 
     /**
      * 创建红包创建事件主题

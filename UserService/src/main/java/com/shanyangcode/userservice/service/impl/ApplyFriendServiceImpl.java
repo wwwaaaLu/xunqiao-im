@@ -528,16 +528,18 @@ public class ApplyFriendServiceImpl extends ServiceImpl<ApplyFriendMapper, Apply
                         accept ? FriendApplicationStatusEnum.ACCEPTED.getCode()
                                 : FriendApplicationStatusEnum.REJECTED.getCode())
                 .set(ApplyFriend::getUpdatedTime, LocalDateTime.now())
-                .eq(ApplyFriend::getApplyFriendId, applyFriend.getApplyFriendId());
-        boolean updated = this.update(updateWrapper);
+                .eq(ApplyFriend::getApplyFriendId, applyFriend.getApplyFriendId())
+                .in(ApplyFriend::getStatus, FriendApplicationStatusEnum.UNREAD.getCode(),
+                        FriendApplicationStatusEnum.READ.getCode());
+        ThrowUtils.throwIf(!this.update(updateWrapper), ErrorCode.OPERATION_ERROR, "好友申请状态已变更");
 
         // 4. 如果通过，创建好友关系和会话，并返回会话信息
-        if (accept && updated) {
+        if (accept) {
             User receiver = userService.getById(receiverId);
             return friendService.addFriend(receiver, applyFriend.getSenderId());
         }
 
-        // 5. 拒绝或更新失败时返回null
+        // 5. 拒绝申请时返回 null
         return null;
     }
 

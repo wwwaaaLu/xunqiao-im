@@ -1,7 +1,6 @@
 package com.shanyangcode.offlinedataservice.client;
 
 
-import java.text.SimpleDateFormat;
 import java.util.*;
 
 import com.alibaba.fastjson2.JSON;
@@ -13,6 +12,7 @@ import com.alibaba.otter.canal.protocol.Message;
 import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.model.dto.MessageBody;
 import com.shanyangcode.common.model.vo.MessageResponse;
+import com.shanyangcode.offlinedataservice.util.MessageTime;
 
 import jakarta.annotation.Resource;
 import lombok.AllArgsConstructor;
@@ -94,16 +94,9 @@ public class CanalClient implements CommandLineRunner {
 
                 lastActiveTime = System.currentTimeMillis(); // 更新最后活跃时间
 
-                try {
-                    handleMessage(message.getEntries());
-                    canalConnector.ack(batchId);
-                    retryTimes = 0;
-                    retryDelay = INITIAL_RETRY_DELAY;
-                } catch (Exception e) {
-                    log.error("处理消息内容出错，尝试回滚", e);
-                    safeRollback(batchId);
-                    throw e;
-                }
+                processBatch(batchId, message.getEntries());
+                retryTimes = 0;
+                retryDelay = INITIAL_RETRY_DELAY;
 
             } catch (Exception e) {
                 log.error("处理canal消息出错", e);
@@ -161,6 +154,16 @@ public class CanalClient implements CommandLineRunner {
         } catch (Exception e) {
             log.error("连接Canal服务器失败", e);
             throw e;
+        }
+    }
+
+    private void processBatch(long batchId, List<CanalEntry.Entry> entries) {
+        try {
+            handleMessage(entries);
+            canalConnector.ack(batchId);
+        } catch (RuntimeException failure) {
+            safeRollback(batchId);
+            throw failure;
         }
     }
 
@@ -235,40 +238,28 @@ public class CanalClient implements CommandLineRunner {
 
 
 
-    private static final ThreadLocal<SimpleDateFormat> DATE_FORMATTER = ThreadLocal.withInitial(() -> {
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-        sdf.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-        return sdf;
-    });
-
-
     private void storeMessageToRedis(MessageResponse messageResponse) {
         String key = CommonConstant.SESSION_KEY_REDIS + messageResponse.getSessionId();
         String messageJson = JSON.toJSONString(messageResponse);
 
-        try {
-            double score = DATE_FORMATTER.get().parse(messageResponse.getCreatedTime()).getTime();
-            long cutoff = System.currentTimeMillis() - CommonConstant.SEVEN_DAYS_MILLIS;
+        // 解析或 Redis 写入失败交给批次处理回滚，不能继续确认 binlog 位点。
+        double score = MessageTime.toMillis(messageResponse.getCreatedTime());
+        long cutoff = System.currentTimeMillis() - CommonConstant.SEVEN_DAYS_MILLIS;
 
-            stringRedisTemplate.executePipelined(new SessionCallback<>() {
-                @Override
-                @SuppressWarnings("NullableProblems")
-                public <K, V> Object execute(RedisOperations<K, V> operations) throws DataAccessException {
-                    StringRedisTemplate template = (StringRedisTemplate) operations;
-                    // 写入消息
-                    template.opsForZSet().add(key, messageJson, score);
-                    // 清理 7 天前的数据
-                    template.opsForZSet().removeRangeByScore(key, 0, cutoff);
-                    return null;
-                }
-            });
-            log.debug("消息已存入Redis, sessionId={}, messageId={}",
-                    messageResponse.getSessionId(), messageResponse.getMessageId());
-
-        } catch (Exception e) {
-            log.error("存储消息到Redis失败, sessionId={}, messageId={}",
-                    messageResponse.getSessionId(), messageResponse.getMessageId(), e);
-        }
+        stringRedisTemplate.executePipelined(new SessionCallback<>() {
+            @Override
+            @SuppressWarnings("NullableProblems")
+            public <K, V> Object execute(RedisOperations<K, V> operations) throws DataAccessException {
+                StringRedisTemplate template = (StringRedisTemplate) operations;
+                // 写入消息
+                template.opsForZSet().add(key, messageJson, score);
+                // 清理 7 天前的数据
+                template.opsForZSet().removeRangeByScore(key, 0, cutoff);
+                return null;
+            }
+        });
+        log.debug("消息已存入Redis, sessionId={}, messageId={}",
+                messageResponse.getSessionId(), messageResponse.getMessageId());
     }
 
     private MessageResponse buildMessageFromMap(Map<String, String> map) {

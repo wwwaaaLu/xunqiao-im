@@ -35,6 +35,9 @@ public final class RedPacketConstant {
      */
     public static final int STATUS_NOT_EXIST = -1;
 
+    /** 领取接口返回值，不写入红包主表。 */
+    public static final int STATUS_ALREADY_RECEIVED = 3;
+
     // ==================== 红包类型常量 ====================
 
     /**

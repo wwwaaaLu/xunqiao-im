@@ -1,44 +1,38 @@
-# 讯桥 · 分布式即时通信平台：构建与验证
+# 讯桥 · 分布式即时通信平台｜构建与验证
 
-2026-12-02 使用 Temurin JDK 17.0.19、Maven 3.9.4 完成全部 8 个 reactor 项目构建：**BUILD SUCCESS**，生成 Common 普通 JAR 和 6 个服务 JAR。最终构建使用 `offline-tests` profile，执行了 16 项有断言的业务单元测试；仅从 Maven Central 补齐了缺少的 Surefire JUnit 运行器，没有启动外部服务。
+使用 Temurin 17.0.19、Maven 3.9.4。在仓库根目录执行以下命令。
 
 ```powershell
 mvn -B -ntp -s config/maven-settings.xml -gs config/maven-settings.xml "-Dmaven.repo.local=.local/m2" -Poffline-tests verify
 ```
 
-| 验证项 | 实际结果 |
-| --- | --- |
-| 主源码编译、模块打包 | 8 个 reactor 项目成功；Spring 技术栈主版本保持原样 |
-| 新增 JUnit 业务测试 | **16 项运行、16 项通过，0 failures，0 errors，0 skipped** |
-| 原有启动测试执行 | **0 项执行，0 项通过**；未选入不等于通过或报告中的 skipped |
-| 原有测试源码 | 9 个文件保留；8 个子模块测试类编译，根 POM 下 1 个遗留测试类不参与 reactor 测试 |
-| 额外离线配置检查 | 9 份 YAML 解析通过，凭据字段使用环境变量 |
-| 额外离线 JWT 检查 | 签发解析、篡改拒绝、过期拒绝、缺少密钥拒绝，共 4 项通过；使用进程内临时密钥 |
-| 页面脚本语法 | 两个页面的内联 JavaScript 语法检查通过，无浏览器联调 |
-| 实际服务启动、消息收发及数据库持久化 | 本阶段未执行 |
+首次构建从 Maven Central 下载依赖，包括仅在测试中使用的 LuaJ。缓存齐全后加 `-o` 即可离线运行。配置沿用根 POM 的 `offline-tests`，仅选择 `*UnitTest`，不启动 Spring Boot 服务或外部中间件。其他依赖环境的启动测试未选入，不计入通过或跳过数。
 
-`offline-tests` 只选择 `*UnitTest`，不设置 `skipTests`，仍编译参与 reactor 的全部测试源码。原有测试主要是依赖中间件的 `contextLoads()`，不在此 profile 的运行范围；不带此 profile 的测试尚未验证，根 POM 下遗留测试不属于子模块结果。
+## 验证结果
 
-| 测试类 | 数量 | 实际断言范围 |
-| --- | --- | --- |
-| WebSocketMessageUnitTest | 11 | 已认证身份、伪造/省略 senderId、服务端消息标识、双 Topic 信封一致、未认证/非法 JSON/缺字段拒绝、同步发送异常、心跳 |
-| NettyServiceLocatorUnitTest | 4 | 返回 WS 元数据端口、自定义端口、元数据缺失拒绝、无实例 |
-| KafkaConfigurationUnitTest | 1 | 四服务默认 broker 一致，统一环境变量可同时覆盖 |
+8 个 reactor 项目构建成功，生成 Common 普通 JAR 和 6 个服务 JAR。**44 项执行，44 项通过，失败、错误、跳过均为 0**。
 
-消息测试以认证处理器已经建立的 Channel 绑定为前提，未启动真实 JWT/Redis 握手服务。使用 EmbeddedChannel 和 Kafka/Redis Mock，没有网络连接；发送 Future 为测试替身，未验证 broker 接收确认、异步失败补偿或双 Topic 原子性。
+| 测试类 | 用例 | 主要断言 |
+| --- | ---: | --- |
+| [WebSocketMessageUnitTest](../RealTimeService/src/test/java/com/shanyangcode/realtimeservice/websocket/WebSocketMessageUnitTest.java) | 11 | 认证身份、伪造或省略发送者、双 Topic 信封、同步异常、心跳 |
+| [NettyServiceLocatorUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/loadbalancer/NettyServiceLocatorUnitTest.java) | 4 | WebSocket 端口选择、元数据缺失、无实例 |
+| [KafkaConfigurationUnitTest](../Common/src/test/java/com/shanyangcode/common/config/KafkaConfigurationUnitTest.java) | 1 | 四个服务的默认 broker 和环境变量覆盖 |
+| [FriendAcceptanceUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/FriendAcceptanceUnitTest.java) | 5 | 接受申请、双向好友、单聊会话、两名成员及通知，状态竞争、已处理或过期、第二名成员写入失败 |
+| [MessageStorageUnitTest](../OfflineDataService/src/test/java/com/shanyangcode/offlinedataservice/MessageStorageUnitTest.java) | 9 | store 消费转实体、插入异常、Canal 缓存写入及批次回滚、冷热查询、翻页和离线边界 |
+| [RedPacketClaimUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketClaimUnitTest.java) | 4 | 非法领取人、重复领取不再取款、空池查库、最后一份触发领完事件 |
+| [RedPacketSettlementUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketSettlementUnitTest.java) | 10 | 明细、余额及流水，重放、主键冲突、金额不一致、零行、异常传播及回退消费位点 |
 
-[核心 SQL](../sql/README.md)覆盖六张表，已静态核对实体、Mapper、主键及索引字段；未启动 MySQL、导入脚本或执行 SQL 业务操作。
+## 离线测试如何验证
 
-构建保留现有未检查泛型等编译提示。连接凭据、JWT 密钥及密码盐均通过环境变量提供。
+- **连接与路由**使用 Netty EmbeddedChannel、已建立的用户绑定和服务发现替身。没有进行真实 JWT 握手、Nacos 多实例分配或跨节点投递。
+- **好友与红包事务**使用 Spring 事务代理读取业务方法的 `@Transactional`，由 `DataSourceTransactionManager` 调用模拟 JDBC 连接。测试实际断言 commit / rollback 调用，Mapper 或持久层服务为替身。数据库行锁、唯一键并发裁决和回滚后的真实数据仍需 MySQL 验证。
+- **Redis Lua**由 LuaJ 执行 `RedisConfig.receiveRedPacketScript()` 返回的脚本，在内存模拟 HEXISTS、LPOP、HSET、LLEN。测试验证脚本分支和事件参数，未测真实 Redis 并发与网络故障。
+- **异步链路**直接调用监听器，使用 Kafka 测试替身检查通知、结算及重试时的 seek。Canal 测试构造 INSERT 事件，执行缓存写入回调，校验 ZSet 分数、清理范围和批次确认或回滚。没有连接 broker、订阅真实 binlog 或测量端到端送达率。
 
-## 真实运行前的待办
+## 真实联调边界
 
-- 核验 Spring Boot、Spring Cloud、Spring Cloud Alibaba 的实际运行兼容性；构建通过不能代替启动验证。
-- 在独立测试库导入核心 SQL，准备最小测试账号并验证实际查询。
-- 核对 Kafka broker 的 advertised listeners；已移除旧远程地址并统一环境变量，但尚未验证消息链路。
-- 实际验证 Nacos 发布的 WebSocket 端口；网关缺少群聊等路由仍待后续处理。
-- 发送者身份已绑定认证连接；会话/群成员访问权限仍需完善。
-- 验证多实例消费者组与本机 Channel Map 的路由问题、离线查询的缓存缺失回退。
-- AiService 仍保留原有向量表重建配置，暂不启动；邮件、MinIO、红包和 AI 业务本阶段不验证。
-
-这些事项不作为本阶段已完成的功能，也不据此扩大本轮重构范围。
+1. 先在独立 MySQL 8.0 测试库按[建表说明](../sql/README.md)准备数据，核对 Spring Cloud Alibaba 兼容性、Nacos 端口和 Kafka advertised listeners。使用两个账号验证好友、单聊、落库与离线补拉。
+2. 历史分页使用毫秒时间游标，同一毫秒内的消息跨页仍可能遗漏。近期离线消息依赖 Redis，缓存缺失尚无完整回源。Canal 批次回滚不会撤销已完成的 Redis 命令。
+3. 红包领取和领完事件从可用位点恢复，无有效位点时从保留的最早记录开始。RedPacketService 关闭自动提交，按记录确认。结算数据库异常向上抛出，按 2 秒间隔持续重试。无法恢复的记录可能阻塞后续消费，需人工排查。真实重投、重启、并发结算及余额核对仍待验证。
+4. Redis 领取与 Kafka 发布、好友数据库事务与通知、两条消息 Topic 都没有跨系统原子提交。已领取但事件未投递、过期退款失败等场景仍需补偿与对账。创建和过期任务的消费者有独立的异常处理，不能套用领取结算的重试结论。
+5. 网关路由、会话成员权限、跨实例 WebSocket 投递和压力测试尚未验证。AI、邮件和 MinIO 不在本次联调范围，AiService 的向量表重建配置需在接入真实数据前另行检查。

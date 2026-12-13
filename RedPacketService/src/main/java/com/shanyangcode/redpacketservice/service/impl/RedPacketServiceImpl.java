@@ -48,6 +48,7 @@ import com.shanyangcode.redpacketservice.util.RedPacketAlgorithm;
 import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -169,7 +170,8 @@ public class RedPacketServiceImpl implements RedPacketService {
         balanceLog.setRelatedId(relatedId);
         balanceLog.setCreatedTime(new Date());
         balanceLog.setUpdatedTime(new Date());
-        balanceLogMapper.insert(balanceLog);
+        ThrowUtils.throwIf(balanceLogMapper.insert(balanceLog) != 1,
+                ErrorCode.SYSTEM_ERROR, "余额流水写入失败");
     }
 
     /**
@@ -419,7 +421,7 @@ public class RedPacketServiceImpl implements RedPacketService {
                 .eq(UserBalance::getUserId, userId)
                 .setSql("balance = balance + " + amount);
         int result = userBalanceMapper.update(null, wrapper);
-        ThrowUtils.throwIf(result == 0, ErrorCode.OPERATION_ERROR, "用户余额更新失败");
+        ThrowUtils.throwIf(result != 1, ErrorCode.OPERATION_ERROR, "用户余额更新失败");
     }
 
 
@@ -428,6 +430,10 @@ public class RedPacketServiceImpl implements RedPacketService {
 
     @Override
     public ReceiveResultVO receiveRedPacket(RedPacketReceiveRequest request) {
+        // 与结算消费者保持一致，避免先扣减金额池再产生无法入账的非法事件。
+        ThrowUtils.throwIf(request == null || request.getUserId() == null || request.getUserId() <= 0
+                        || request.getRedPacketId() == null || request.getRedPacketId() <= 0,
+                ErrorCode.PARAMS_ERROR, "领取用户和红包 ID 必须为正数");
         Long userId = request.getUserId();
         Long redPacketId = request.getRedPacketId();
 
@@ -448,14 +454,14 @@ public class RedPacketServiceImpl implements RedPacketService {
         }
 
         Object firstElement = result.get(0);
-        int resultCode = ((Number) firstElement).intValue();
+        long resultCode = ((Number) firstElement).longValue();
 
         ReceiveResultVO vo = new ReceiveResultVO();
 
         // 处理不同的返回值
         if (resultCode == ReceiveResultConstant.ALREADY_RECEIVED) {
             // 已领取过
-            vo.setStatus(RedPacketConstant.STATUS_NOT_COMPLETED);
+            vo.setStatus(RedPacketConstant.STATUS_ALREADY_RECEIVED);
             vo.setMessage("您已经领取过该红包了");
             // 查询已领取的金额
             Object amountObj = stringRedisTemplate.opsForHash().get(recordsKey, String.valueOf(userId));
@@ -487,7 +493,8 @@ public class RedPacketServiceImpl implements RedPacketService {
         }
 
         // 领取成功
-        long amount = ((Number) firstElement).longValue();
+        ThrowUtils.throwIf(resultCode <= 0, ErrorCode.SYSTEM_ERROR, "红包领取金额异常");
+        long amount = resultCode;
         int completed = result.size() > 1 ? ((Number) result.get(1)).intValue() : ReceiveResultConstant.COMPLETION_FLAG_NOT_COMPLETED;
 
         vo.setStatus(RedPacketConstant.STATUS_NOT_COMPLETED);
@@ -537,18 +544,10 @@ public class RedPacketServiceImpl implements RedPacketService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void handleRedPacketReceive(Long userId, Long redPacketId, Long receivedAmount, Long receiveTime) {
-        // 幂等性检查：判断是否已经插入过
-        QueryWrapper<RedPacketReceive> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("red_packet_id", redPacketId);
-        queryWrapper.eq("receiver_id", userId);
-        Long count = redPacketReceiveMapper.selectCount(queryWrapper);
+        ThrowUtils.throwIf(receivedAmount == null || receivedAmount <= 0,
+                ErrorCode.PARAMS_ERROR, "领取金额必须为正数");
 
-        if (count > 0) {
-            log.warn("红包领取记录已存在，跳过处理。红包ID: {}, 用户ID: {}", redPacketId, userId);
-            return;
-        }
-
-        // 1. 插入领取记录
+        // 先尝试写入，由 (red_packet_id, receiver_id) 唯一键裁决并发领取。
         RedPacketReceive receive = new RedPacketReceive();
         receive.setRedPacketReceiveId(SnowflakeUtil.nextId());
         receive.setRedPacketId(redPacketId);
@@ -557,7 +556,22 @@ public class RedPacketServiceImpl implements RedPacketService {
         receive.setReceivedAt(new Date(receiveTime));
         receive.setCreatedTime(new Date());
         receive.setUpdatedTime(new Date());
-        redPacketReceiveMapper.insert(receive);
+        try {
+            ThrowUtils.throwIf(redPacketReceiveMapper.insert(receive) != 1,
+                    ErrorCode.SYSTEM_ERROR, "红包领取记录写入失败");
+        } catch (DuplicateKeyException conflict) {
+            // 仅在领取明细插入冲突时核对业务键。主键碰撞、事件内容冲突都不能当成重放。
+            RedPacketReceive existing = redPacketReceiveMapper.selectOne(
+                    new QueryWrapper<RedPacketReceive>()
+                            .eq("red_packet_id", redPacketId)
+                            .eq("receiver_id", userId)
+                            .last("FOR SHARE"));
+            if (existing == null || !receivedAmount.equals(existing.getAmount())
+                    || !receive.getReceivedAt().equals(existing.getReceivedAt())) {
+                throw conflict;
+            }
+            return;
+        }
 
         // 2. 增加用户余额
         addBalance(userId, receivedAmount);
@@ -574,14 +588,16 @@ public class RedPacketServiceImpl implements RedPacketService {
     public void handleRedPacketCompleted(Long redPacketId) {
         // 1. 更新红包状态为已领取完
         RedPacket redPacket = redPacketMapper.selectById(redPacketId);
-        if (redPacket == null) {
-            log.warn("红包不存在，红包ID: {}", redPacketId);
+        ThrowUtils.throwIf(redPacket == null, ErrorCode.NOT_FOUND_ERROR, "领完事件对应的红包不存在");
+        if (redPacket.getStatus() == RedPacketConstant.STATUS_EXPIRED) {
             return;
         }
-
-        redPacket.setStatus(RedPacketConstant.STATUS_COMPLETED);
-        redPacket.setUpdatedTime(new Date());
-        redPacketMapper.updateById(redPacket);
+        if (redPacket.getStatus() != RedPacketConstant.STATUS_COMPLETED) {
+            redPacket.setStatus(RedPacketConstant.STATUS_COMPLETED);
+            redPacket.setUpdatedTime(new Date());
+            ThrowUtils.throwIf(redPacketMapper.updateById(redPacket) != 1,
+                    ErrorCode.SYSTEM_ERROR, "红包状态更新失败");
+        }
 
         // 2. 清理 Redis 缓存
         String poolKey = RedisKeyConstant.getPoolKey(redPacketId);

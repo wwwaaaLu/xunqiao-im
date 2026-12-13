@@ -57,6 +57,14 @@
             <version>4.42.0</version>
         </dependency>
 
+        <!-- Execute the application's Lua script against an in-memory redis.call stub. -->
+        <dependency>
+            <groupId>org.luaj</groupId>
+            <artifactId>luaj-jse</artifactId>
+            <version>3.0.1</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- OpenFeign for inter-service communication -->
         <dependency>
             <groupId>org.springframework.cloud</groupId>
