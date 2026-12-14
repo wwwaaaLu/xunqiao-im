@@ -27,11 +27,13 @@ public class RedisConfig {
      * <p>
      * KEYS[1]: 红包金额池 List Key (使用 {@link com.shanyangcode.redpacketservice.constant.RedisKeyConstant#POOL_TEMPLATE})
      * KEYS[2]: 已领取记录 Hash Key (使用 {@link com.shanyangcode.redpacketservice.constant.RedisKeyConstant#RECORDS_TEMPLATE})
+     * KEYS[3]: 允许领取的用户 ID 集合
      * ARGV[1]: 当前用户ID (userId)
      * <p>
      * 返回值 (参见 {@link com.shanyangcode.redpacketservice.constant.ReceiveResultConstant}):
      * <ul>
      *   <li>{amount, completed}: 领取成功，amount 为分，completed 表示是否抢完</li>
+     *   <li>NO_PERMISSION (-4): 仍有金额但用户不在名单内</li>
      *   <li>ALREADY_RECEIVED (-1): 已领取</li>
      *   <li>EMPTY_POOL (-2): Redis 数据为空（需查询数据库获取真实状态）</li>
      * </ul>
@@ -47,7 +49,14 @@ public class RedisConfig {
         String luaScript = """
                 local poolKey   = KEYS[1]
                 local recordKey = KEYS[2]
+                local allowKey  = KEYS[3]
                 local userId    = ARGV[1]
+
+                -- 令牌中的用户必须在发送时的领取名单中，缺少名单时不能扣款。
+                if redis.call('SISMEMBER', allowKey, userId) == 0 then
+                    if redis.call('LLEN', poolKey) == 0 then return {-2} end
+                    return {-4}
+                end
 
                 -- 1. 幂等性检查：判断用户是否已领取
                 if redis.call('HEXISTS', recordKey, userId) == 1 then
@@ -62,6 +71,7 @@ public class RedisConfig {
 
                 -- 3. 记录该用户已领取
                 redis.call('HSET', recordKey, userId, amount)
+                redis.call('EXPIRE', recordKey, 25 * 60 * 60)
 
                 -- 4. 是否为最后一个
                 local left = redis.call('LLEN', poolKey)

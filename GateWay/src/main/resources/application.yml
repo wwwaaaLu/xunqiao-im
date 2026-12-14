@@ -40,7 +40,11 @@ spring:
             - id: UserService
               uri: lb://UserService
               predicates:
-                - Path=/api/user/**
+                - Path=/api/user/**,/api/group,/api/group/invite
+            - id: RedPacketService
+              uri: lb://RedPacketService
+              predicates:
+                - Path=/api/chat/redPacket/send,/api/chat/redPacket/receive
             - id: OfflineDataService
               uri: lb://OfflineDataService
               predicates:

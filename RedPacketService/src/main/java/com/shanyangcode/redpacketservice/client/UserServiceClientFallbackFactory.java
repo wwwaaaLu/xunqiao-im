@@ -29,6 +29,11 @@ public class UserServiceClientFallbackFactory implements FallbackFactory<UserSer
         return new com.shanyangcode.redpacketservice.client.UserServiceClient() {
 
             @Override
+            public List<Long> activeGroupMembers(Long sessionId) {
+                return List.of();
+            }
+
+            @Override
             public BaseResponse<UserStatusResponse> getUserStatus(Long userId) {
                 log.error("UserService 不可用，无法查询用户状态。userId={}, 原因: {}", userId, cause.getMessage());
                 return new BaseResponse<>(

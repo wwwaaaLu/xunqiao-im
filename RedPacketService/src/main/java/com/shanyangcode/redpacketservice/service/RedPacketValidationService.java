@@ -1,6 +1,7 @@
 package com.shanyangcode.redpacketservice.service;
 
 import com.shanyangcode.redpacketservice.model.dto.RedPacketSendRequest;
+import java.util.List;
 
 /**
  * 红包发送校验服务接口
@@ -18,7 +19,8 @@ public interface RedPacketValidationService {
      * 3. 群聊校验：群成员资格、红包数量不超过群成员数
      *
      * @param request 红包发送请求
+     * @return 允许领取的用户 ID 快照
      * @throws com.shanyangcode.common.exception.BusinessException 校验失败时抛出业务异常
      */
-    void validateSendPermission(RedPacketSendRequest request);
+    List<Long> validateSendPermission(RedPacketSendRequest request);
 }

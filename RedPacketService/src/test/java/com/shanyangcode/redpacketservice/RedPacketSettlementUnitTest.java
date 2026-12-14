@@ -56,6 +56,8 @@ class RedPacketSettlementUnitTest {
     static void registerColumns() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"),
                 UserBalance.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "packet"),
+                RedPacket.class);
     }
 
     @BeforeEach
@@ -173,6 +175,18 @@ class RedPacketSettlementUnitTest {
         assertThrows(BusinessException.class, () -> consumer.handleRedPacketReceive(EVENT));
         verify(logs).insert(any(BalanceLog.class));
         assertRolledBack();
+    }
+
+    @Test
+    void staleCompletionCannotOverwriteConcurrentExpiration() throws SQLException {
+        var packet = new RedPacket();
+        packet.setStatus(com.shanyangcode.redpacketservice.constant.RedPacketConstant.STATUS_NOT_COMPLETED);
+        when(packets.selectById(42L)).thenReturn(packet);
+        when(packets.update(isNull(), any())).thenReturn(0);
+        consumer.handleRedPacketCompleted("{\"redPacketId\":42}");
+        verify(packets).update(isNull(), any());
+        verify(packets, never()).updateById(any(RedPacket.class));
+        verify(connection).commit();
     }
 
     @Test

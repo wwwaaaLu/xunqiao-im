@@ -34,6 +34,7 @@ import com.shanyangcode.redpacketservice.mapper.RedPacketReceiveMapper;
 import com.shanyangcode.redpacketservice.mapper.UserBalanceMapper;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketBody;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketCreationEvent;
+import com.shanyangcode.redpacketservice.model.dto.RedPacketReceiveEvent;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketReceiveRequest;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketSendRequest;
 import com.shanyangcode.redpacketservice.model.entity.BalanceLog;
@@ -113,7 +114,7 @@ public class RedPacketServiceImpl implements RedPacketService {
     public RedPacketSendVO sendRedPacket(RedPacketSendRequest request) {
         // 1. 校验
         validateSendRequest(request);
-        redPacketValidationService.validateSendPermission(request);
+        List<Long> recipients = redPacketValidationService.validateSendPermission(request);
 
         // 2. 提取参数
         RedPacketBody body = request.getBody();
@@ -132,7 +133,7 @@ public class RedPacketServiceImpl implements RedPacketService {
         recordBalanceLog(senderId, -totalAmount, BalanceLogConstant.TYPE_SEND, redPacketId);
 
         // 6. 红包金额预分配并初始化 Redis 缓存
-        initRedPacketCache(redPacketId, redPacketType, totalAmount, totalCount);
+        initRedPacketCache(redPacketId, redPacketType, totalAmount, totalCount, recipients);
 
         // 7. 发送红包消息（消息持久化与推送）
         Long messageId = sendRedPacketMessage(request, redPacketId);
@@ -218,13 +219,18 @@ public class RedPacketServiceImpl implements RedPacketService {
      * 包含：金额分配 → 写入金额池 List → 设置过期时间。
      */
     private void initRedPacketCache(Long redPacketId, Integer redPacketType,
-                                    Long totalAmount, Integer totalCount) {
+                                    Long totalAmount, Integer totalCount, List<Long> recipients) {
         // 1. 金额预分配
         List<Long> amounts = redPacketType == RedPacketConstant.TYPE_NORMAL
                 ? RedPacketAlgorithm.allocateNormalRedPacket(totalAmount, totalCount)
                 : RedPacketAlgorithm.allocateRandomRedPacket(totalAmount, totalCount);
 
-        // 2. 写入 Redis 金额池与领取记录占位
+        // 先写入领取名单，再开放金额池。单聊名单只有指定接收者。
+        String allowKey = RedisKeyConstant.getAllowKey(redPacketId);
+        String[] allowed = recipients.stream().map(String::valueOf).toArray(String[]::new);
+        stringRedisTemplate.opsForSet().add(allowKey, allowed);
+        stringRedisTemplate.expire(allowKey, RedPacketConstant.REDIS_CACHE_EXPIRE_HOURS, TimeUnit.HOURS);
+
         String poolKey = RedisKeyConstant.getPoolKey(redPacketId);
         List<String> amountStrings = amounts.stream()
                 .map(String::valueOf)
@@ -363,9 +369,7 @@ public class RedPacketServiceImpl implements RedPacketService {
             return;
         }
 
-        // 如果红包已经领完或已过期，不需要处理
-        if (redPacket.getStatus() != RedPacketConstant.STATUS_NOT_COMPLETED) {
-            log.info("红包状态不是未领取完，跳过过期处理。红包ID: {}, 状态: {}", redPacketId, redPacket.getStatus());
+        if (!transitionFromOpen(redPacketId, RedPacketConstant.STATUS_EXPIRED)) {
             return;
         }
 
@@ -393,15 +397,11 @@ public class RedPacketServiceImpl implements RedPacketService {
             log.info("红包过期，退回金额: {}，用户ID: {}", remainAmount, senderId);
         }
 
-        // 4. 更新红包状态为已过期
-        redPacket.setStatus(RedPacketConstant.STATUS_EXPIRED);
-        redPacket.setUpdatedTime(new Date());
-        redPacketMapper.updateById(redPacket);
-
-        // 5. 清理 Redis 缓存
+        // 4. 清理 Redis 缓存
         String recordsKey = RedisKeyConstant.getRecordsKey(redPacketId);
         stringRedisTemplate.delete(poolKey);
         stringRedisTemplate.delete(recordsKey);
+        stringRedisTemplate.delete(RedisKeyConstant.getAllowKey(redPacketId));
         stringRedisTemplate.opsForZSet().remove(RedisKeyConstant.EXPIRE_ZSET, String.valueOf(redPacketId));
 
         log.info("红包过期处理完成。红包ID: {}", redPacketId);
@@ -441,7 +441,7 @@ public class RedPacketServiceImpl implements RedPacketService {
         String recordsKey = RedisKeyConstant.getRecordsKey(redPacketId);
 
         // 执行 Lua 脚本领取红包
-        List<String> keys = Arrays.asList(poolKey, recordsKey);
+        List<String> keys = Arrays.asList(poolKey, recordsKey, RedisKeyConstant.getAllowKey(redPacketId));
 
         List result = stringRedisTemplate.execute(
                 receiveRedPacketScript,
@@ -457,6 +457,9 @@ public class RedPacketServiceImpl implements RedPacketService {
         long resultCode = ((Number) firstElement).longValue();
 
         ReceiveResultVO vo = new ReceiveResultVO();
+
+        ThrowUtils.throwIf(resultCode == ReceiveResultConstant.NO_PERMISSION,
+                ErrorCode.NO_AUTH_ERROR, "不在该红包的领取名单中");
 
         // 处理不同的返回值
         if (resultCode == ReceiveResultConstant.ALREADY_RECEIVED) {
@@ -502,11 +505,8 @@ public class RedPacketServiceImpl implements RedPacketService {
         vo.setMessage("恭喜您，领取成功");
 
         // 发送领取记录到 Kafka
-        Map<String, Object> receiveEvent = new HashMap<>();
-        receiveEvent.put("userId", userId);
-        receiveEvent.put("redPacketId", redPacketId);
-        receiveEvent.put("receivedAmount", amount);
-        receiveEvent.put("receiveTime", System.currentTimeMillis());
+        RedPacketReceiveEvent receiveEvent = new RedPacketReceiveEvent(
+                userId, redPacketId, amount, System.currentTimeMillis());
         kafkaTemplate.send(KafkaConfig.TOPIC_REDPACKET_RECEIVE, JSONUtil.toJsonStr(receiveEvent));
 
         // 如果红包已领完，返回状态为已领取完，发送领完事件
@@ -589,14 +589,9 @@ public class RedPacketServiceImpl implements RedPacketService {
         // 1. 更新红包状态为已领取完
         RedPacket redPacket = redPacketMapper.selectById(redPacketId);
         ThrowUtils.throwIf(redPacket == null, ErrorCode.NOT_FOUND_ERROR, "领完事件对应的红包不存在");
-        if (redPacket.getStatus() == RedPacketConstant.STATUS_EXPIRED) {
+        if (redPacket.getStatus() != RedPacketConstant.STATUS_COMPLETED
+                && !transitionFromOpen(redPacketId, RedPacketConstant.STATUS_COMPLETED)) {
             return;
-        }
-        if (redPacket.getStatus() != RedPacketConstant.STATUS_COMPLETED) {
-            redPacket.setStatus(RedPacketConstant.STATUS_COMPLETED);
-            redPacket.setUpdatedTime(new Date());
-            ThrowUtils.throwIf(redPacketMapper.updateById(redPacket) != 1,
-                    ErrorCode.SYSTEM_ERROR, "红包状态更新失败");
         }
 
         // 2. 清理 Redis 缓存
@@ -605,6 +600,7 @@ public class RedPacketServiceImpl implements RedPacketService {
 
         stringRedisTemplate.delete(poolKey);
         stringRedisTemplate.delete(recordsKey);
+        stringRedisTemplate.delete(RedisKeyConstant.getAllowKey(redPacketId));
         stringRedisTemplate.opsForZSet().remove(RedisKeyConstant.EXPIRE_ZSET, String.valueOf(redPacketId));
 
         log.info("红包已领取完，清理完成。红包ID: {}", redPacketId);
@@ -613,6 +609,14 @@ public class RedPacketServiceImpl implements RedPacketService {
 
 
 
+
+    private boolean transitionFromOpen(Long redPacketId, int status) {
+        return redPacketMapper.update(null, Wrappers.<RedPacket>lambdaUpdate()
+                .eq(RedPacket::getRedPacketId, redPacketId)
+                .eq(RedPacket::getStatus, RedPacketConstant.STATUS_NOT_COMPLETED)
+                .set(RedPacket::getStatus, status)
+                .set(RedPacket::getUpdatedTime, new Date())) == 1;
+    }
 
     @Override
     public RedPacketDetailVO getRedPacketDetail(Long redPacketId, int pageNum, int pageSize) {

@@ -1,5 +1,6 @@
 package com.shanyangcode.userservice.service;
 
+import java.util.List;
 import com.shanyangcode.common.model.dto.validation.*;
 
 /**
@@ -8,6 +9,8 @@ import com.shanyangcode.common.model.dto.validation.*;
  * 提供供其他微服务 Feign 调用的校验方法
  */
 public interface InternalValidationService {
+
+    List<Long> activeGroupMembers(Long sessionId);
 
     /**
      * 查询用户状态

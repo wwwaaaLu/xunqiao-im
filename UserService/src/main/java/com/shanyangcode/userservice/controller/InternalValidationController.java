@@ -27,6 +27,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/internal")
 public class InternalValidationController {
 
+    @GetMapping("/group/activeMembers")
+    public List<Long> activeGroupMembers(@RequestParam("sessionId") Long sessionId) {
+        return internalValidationService.activeGroupMembers(sessionId);
+    }
+
     @Resource
     private InternalValidationService internalValidationService;
 

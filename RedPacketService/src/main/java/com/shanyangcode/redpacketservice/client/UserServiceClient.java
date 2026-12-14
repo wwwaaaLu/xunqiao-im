@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.RequestParam;
  */
 @FeignClient(name = "UserService", fallbackFactory = UserServiceClientFallbackFactory.class)
 public interface UserServiceClient {
+    @GetMapping("/api/internal/group/activeMembers")
+    List<Long> activeGroupMembers(@RequestParam("sessionId") Long sessionId);
+
 
     /**
      * 查询用户状态

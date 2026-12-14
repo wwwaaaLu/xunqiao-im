@@ -15,6 +15,10 @@ public final class RedisKeyConstant {
 
     // ==================== 红包 Redis Key 模板 ====================
 
+    public static String getAllowKey(Long redPacketId) {
+        return "redpacket:" + redPacketId + ":allow";
+    }
+
     /**
      * 红包金额池 Key 模板
      * <p>

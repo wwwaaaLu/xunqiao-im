@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS `user` (
     UNIQUE KEY `uk_user_phone` (`phone`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `user_balance` (
+    `user_id` BIGINT NOT NULL,
+    `balance` BIGINT NOT NULL DEFAULT 0,
+    `created_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    `updated_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `session` (
     `session_id` BIGINT NOT NULL,
     `name` VARCHAR(255) DEFAULT NULL,

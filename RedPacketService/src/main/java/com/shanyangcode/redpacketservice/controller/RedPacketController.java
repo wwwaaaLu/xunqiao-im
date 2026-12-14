@@ -1,6 +1,10 @@
 package com.shanyangcode.redpacketservice.controller;
 
 import com.shanyangcode.common.common.BaseResponse;
+import com.shanyangcode.common.common.ErrorCode;
+import com.shanyangcode.common.exception.ThrowUtils;
+import com.shanyangcode.common.utils.JwtUtil;
+import jakarta.servlet.http.HttpServletRequest;
 import com.shanyangcode.common.common.ResultUtils;
 import com.shanyangcode.redpacketservice.annotation.PreventDuplicateSubmit;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketReceiveRequest;
@@ -27,6 +31,16 @@ public class RedPacketController {
     @Autowired
     private RedPacketService redPacketService;
 
+    @Autowired
+    private HttpServletRequest http;
+
+    // 网关校验在线令牌，服务端另核对操作人，不能只信请求体。
+    private void checkActor(Long userId) {
+        var claims = JwtUtil.parse(http.getHeader("Access-Token"));
+        ThrowUtils.throwIf(claims == null, ErrorCode.NOT_LOGIN_ERROR);
+        ThrowUtils.throwIf(userId == null || !userId.toString().equals(claims.getSubject()), ErrorCode.NO_AUTH_ERROR);
+    }
+
     /**
      * 发送红包
      * @param request 红包发送请求
@@ -35,6 +49,7 @@ public class RedPacketController {
     @PostMapping("/send")
     @PreventDuplicateSubmit(expireSeconds = 3)
     public BaseResponse<RedPacketSendVO> sendRedPacket(@RequestBody RedPacketSendRequest request) {
+        checkActor(request.getSenderId());
         RedPacketSendVO result = redPacketService.sendRedPacket(request);
         log.info("红包发送成功，红包ID: {}, 消息ID: {}", result.getRedPacketId(), result.getMessageId());
         return ResultUtils.success(result);
@@ -48,6 +63,7 @@ public class RedPacketController {
      */
     @PostMapping("/receive")
     public BaseResponse<ReceiveResultVO> receiveRedPacket(@RequestBody RedPacketReceiveRequest request) {
+        checkActor(request.getUserId());
         log.info("领取红包请求，用户ID: {}, 红包ID: {}",
                 request.getUserId(),
                 request.getRedPacketId());

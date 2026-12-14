@@ -2,6 +2,7 @@ package com.shanyangcode.redpacketservice.consumer;
 
 import com.shanyangcode.redpacketservice.config.KafkaConfig;
 import com.shanyangcode.redpacketservice.constant.KafkaConstant;
+import com.shanyangcode.redpacketservice.model.dto.RedPacketReceiveEvent;
 import com.shanyangcode.redpacketservice.service.RedPacketService;
 
 import cn.hutool.json.JSONObject;
@@ -54,9 +55,11 @@ public class RedPacketConsumer {
     public void handleRedPacketReceive(String message) {
         // 解析和结算异常必须传给容器，事务成功或确认是重复事件后才返回。
         JSONObject event = JSONUtil.parseObj(message);
-        redPacketService.handleRedPacketReceive(
+        RedPacketReceiveEvent claim = new RedPacketReceiveEvent(
                 positiveLong(event, "userId"), positiveLong(event, "redPacketId"),
                 positiveLong(event, "receivedAmount"), positiveLong(event, "receiveTime"));
+        redPacketService.handleRedPacketReceive(claim.getUserId(), claim.getRedPacketId(),
+                claim.getReceivedAmount(), claim.getReceiveTime());
     }
 
     private static long positiveLong(JSONObject event, String field) {

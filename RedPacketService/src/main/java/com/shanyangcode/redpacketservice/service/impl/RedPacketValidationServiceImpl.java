@@ -5,14 +5,13 @@ import com.shanyangcode.common.constant.SessionTypeConstant;
 import com.shanyangcode.common.constant.UserStateConstant;
 import com.shanyangcode.common.enums.ValidationError;
 import com.shanyangcode.common.exception.BusinessException;
-import com.shanyangcode.common.model.dto.validation.GroupMemberCountResponse;
-import com.shanyangcode.common.model.dto.validation.GroupMembershipResponse;
 import com.shanyangcode.common.model.dto.validation.MessageValidateResponse;
 import com.shanyangcode.common.model.dto.validation.SingleMessageValidateRequest;
 import com.shanyangcode.common.model.dto.validation.UserStatusResponse;
 import com.shanyangcode.redpacketservice.client.UserServiceClient;
 import com.shanyangcode.redpacketservice.constant.RedPacketConstant;
 import com.shanyangcode.redpacketservice.model.dto.RedPacketSendRequest;
+import java.util.List;
 import com.shanyangcode.redpacketservice.service.RedPacketValidationService;
 
 import jakarta.annotation.Resource;
@@ -42,38 +41,32 @@ public class RedPacketValidationServiceImpl implements RedPacketValidationServic
      * 校验红包发送权限
      *
      * @param request 红包发送请求
+     * @return 允许领取的用户 ID 快照
      * @throws BusinessException 校验失败时抛出
      */
     @Override
-    public void validateSendPermission(RedPacketSendRequest request) {
-        if (!validationEnabled) {
-            log.info("红包发送校验已禁用");
-            return;
-        }
-
+    public List<Long> validateSendPermission(RedPacketSendRequest request) {
         Long senderId = request.getSenderId();
-        Integer sessionType = request.getSessionType();
-
-        log.debug("开始校验红包发送权限，senderId={}, sessionType={}", senderId, sessionType);
-
-        // 1. 校验发送者状态
-        validateSenderStatus(senderId);
-
-        // 2. 根据会话类型进行不同校验
-        if (SessionTypeConstant.SIGNAL_TYPE == sessionType) {
-            // 单聊校验
-            validateSingleChatPermission(request);
-        } else if (SessionTypeConstant.GROUP_TYPE == sessionType) {
-            // 群聊校验
-            validateGroupChatPermission(request);
+        if (validationEnabled) {
+            validateSenderStatus(senderId);
         }
-
-        log.debug("红包发送权限校验通过，senderId={}, sessionType={}", senderId, sessionType);
+        if (Integer.valueOf(SessionTypeConstant.SIGNAL_TYPE).equals(request.getSessionType())) {
+            Long receiver = request.getReceiverId();
+            if (receiver == null || receiver <= 0 || receiver.equals(senderId) || request.getBody().getTotalCount() != 1) {
+                throw new BusinessException(PARAMS_ERROR, "单聊红包仅限一份，须指定其他收款人");
+            }
+            if (validationEnabled) {
+                validateSingleChatPermission(request);
+            }
+            return List.of(receiver);
+        }
+        if (!Integer.valueOf(SessionTypeConstant.GROUP_TYPE).equals(request.getSessionType())) {
+            throw new BusinessException(PARAMS_ERROR, "无效的红包会话类型");
+        }
+        // 即使关闭附加账号状态校验，也不能绕过领取范围校验。
+        return validateGroupChatPermission(request);
     }
 
-    /**
-     * 校验发送者状态
-     */
     private void validateSenderStatus(Long senderId) {
         BaseResponse<UserStatusResponse> response = userServiceClient.getUserStatus(senderId);
 
@@ -190,42 +183,18 @@ public class RedPacketValidationServiceImpl implements RedPacketValidationServic
     /**
      * 群聊红包校验
      */
-    private void validateGroupChatPermission(RedPacketSendRequest request) {
-        Long senderId = request.getSenderId();
-        Long sessionId = request.getSessionId();
-        Integer totalCount = request.getBody().getTotalCount();
-
-        // 1. 校验发送者是否为群成员
-        BaseResponse<GroupMembershipResponse> membershipResponse =
-                userServiceClient.checkGroupMembership(senderId, sessionId);
-
-        if (membershipResponse == null || membershipResponse.getCode() != 200 || membershipResponse.getData() == null) {
-            log.warn("校验服务不可用，无法验证群成员资格，senderId={}, sessionId={}", senderId, sessionId);
-            throw new BusinessException(SERVICE_UNAVAILABLE.getCode(), ValidationError.SERVICE_UNAVAILABLE.getMessage());
+    private List<Long> validateGroupChatPermission(RedPacketSendRequest request) {
+        List<Long> ids = userServiceClient.activeGroupMembers(request.getSessionId());
+        if (ids == null || ids.isEmpty()) {
+            throw new BusinessException(SERVICE_UNAVAILABLE.getCode(), "未获取到有效群成员");
         }
-
-        if (!membershipResponse.getData().getIsMember()) {
-            log.warn("发送者不是群成员，senderId={}, sessionId={}", senderId, sessionId);
+        if (!ids.contains(request.getSenderId())) {
             throw new BusinessException(NOT_GROUP_MEMBER.getCode(), "您不是该群成员，无法发送红包");
         }
-
-        // 2. 获取群成员数量
-        BaseResponse<GroupMemberCountResponse> countResponse =
-                userServiceClient.getGroupMemberCount(sessionId);
-
-        if (countResponse == null || countResponse.getCode() != 200 || countResponse.getData() == null) {
-            log.warn("校验服务不可用，无法获取群成员数量，sessionId={}", sessionId);
-            throw new BusinessException(SERVICE_UNAVAILABLE.getCode(), SERVICE_UNAVAILABLE.getMessage());
-        }
-
-        Integer memberCount = countResponse.getData().getMemberCount();
-
-        // 3. 校验红包数量不超过群成员数量
-        if (totalCount > memberCount) {
-            log.warn("红包数量超过群成员数量，totalCount={}, memberCount={}, sessionId={}",
-                    totalCount, memberCount, sessionId);
+        if (request.getBody().getTotalCount() > ids.size()) {
             throw new BusinessException(ValidationError.REDPACKET_COUNT_EXCEED_MEMBERS.getCode(),
-                    String.format("红包数量不能超过群成员数量（当前群成员数：%d）", memberCount));
+                    "红包数量不能超过群成员数量");
         }
+        return ids;
     }
 }

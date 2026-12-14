@@ -18,6 +18,10 @@ import com.shanyangcode.userservice.constants.UserConstant;
 
 import com.shanyangcode.userservice.loadbalancer.NettyServiceLocator;
 import com.shanyangcode.userservice.mapper.UserMapper;
+import com.shanyangcode.userservice.mapper.UserBalanceMapper;
+import com.shanyangcode.userservice.model.entity.UserBalance;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Transactional;
 import com.shanyangcode.userservice.model.dto.request.UpdateAvatarRequest;
 import com.shanyangcode.userservice.model.dto.request.UserLoginCodeRequest;
 import com.shanyangcode.userservice.model.dto.request.UserLoginPasswordRequest;
@@ -61,6 +65,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
     @Resource
     private EmailUtil emailUtil;
 
+    @Resource
+    private UserBalanceMapper userBalanceMapper;
+
+    @Value("${IM_DEMO_INITIAL_BALANCE_FEN:0}")
+    private long initialBalanceFen;
+
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
@@ -89,6 +99,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public LoginAndRegisterResponse register(UserRegisterRequest userRegisterRequest) {
 
         String email = userRegisterRequest.getEmail();
@@ -121,6 +132,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
             newUser.setPassword(encryptedPassword);
             boolean saveUser = this.save(newUser);
             ThrowUtils.throwIf(!saveUser, ErrorCode.SYSTEM_ERROR);
+            ThrowUtils.throwIf(initialBalanceFen < 0, ErrorCode.SYSTEM_ERROR, "初始余额不能为负");
+            UserBalance balance = new UserBalance();
+            balance.setUserId(userId);
+            balance.setBalance(initialBalanceFen);
+            ThrowUtils.throwIf(userBalanceMapper.insert(balance) != 1, ErrorCode.SYSTEM_ERROR);
             BeanUtil.copyProperties(getUser(email), loginAndRegisterResponse);
         }
 

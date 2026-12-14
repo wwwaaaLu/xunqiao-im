@@ -2,6 +2,7 @@ package com.shanyangcode.userservice.service.impl;
 
 import java.util.concurrent.TimeUnit;
 
+import java.util.List;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.shanyangcode.common.constant.UserStateConstant;
 import com.shanyangcode.common.constant.ValidationRedisKey;
@@ -29,6 +30,11 @@ import org.springframework.stereotype.Service;
 @Service
 @Slf4j
 public class InternalValidationServiceImpl implements InternalValidationService {
+
+    @Override
+    public List<Long> activeGroupMembers(Long sessionId) {
+        return userSessionMapper.activeGroupMembers(sessionId);
+    }
 
     @Resource
     private UserMapper userMapper;

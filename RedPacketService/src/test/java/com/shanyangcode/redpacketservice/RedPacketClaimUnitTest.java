@@ -2,6 +2,11 @@ package com.shanyangcode.redpacketservice;
 
 import cn.hutool.json.JSONUtil;
 import com.shanyangcode.common.exception.BusinessException;
+import com.shanyangcode.redpacketservice.client.UserServiceClient;
+import com.shanyangcode.redpacketservice.model.dto.RedPacketSendRequest;
+import com.shanyangcode.redpacketservice.model.dto.RedPacketBody;
+import com.shanyangcode.redpacketservice.service.impl.RedPacketValidationServiceImpl;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.shanyangcode.redpacketservice.config.KafkaConfig;
 import com.shanyangcode.redpacketservice.config.RedisConfig;
 import com.shanyangcode.redpacketservice.constant.RedPacketConstant;
@@ -33,15 +38,17 @@ class RedPacketClaimUnitTest {
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     private final RedPacketReceiveRequest request = new RedPacketReceiveRequest();
 
-    // 只模拟四个 Redis 命令，判重、出队顺序和返回值均由生产 Lua 脚本决定。
+    // 只模拟 Redis 命令，判重、出队顺序和返回值均由生产 Lua 脚本决定。
     private RedPacketServiceImpl withPool(String... amounts) {
         request.setUserId(7L);
         request.setRedPacketId(42L);
         var script = new RedisConfig().receiveRedPacketScript();
-        var keys = List.of("redpacket:42:pool", "redpacket:42:records");
+        var keys = List.of("redpacket:42:pool", "redpacket:42:records", "redpacket:42:allow");
         lua.load("""
-                pool, records, redis = {}, {}, {}
+                pool, records, redis, allowed = {}, {}, {}, {["7"]=true}
                 function redis.call(cmd, key, field, value)
+                    if cmd == 'SISMEMBER' and key == KEYS[3] then return allowed[field] and 1 or 0 end
+                    if cmd == 'EXPIRE' and key == KEYS[2] then return 1 end
                     if cmd == 'HEXISTS' and key == KEYS[2] then return records[field] and 1 or 0 end
                     if cmd == 'LPOP' and key == KEYS[1] then return table.remove(pool, 1) or false end
                     if cmd == 'HSET' and key == KEYS[2] then records[field] = value; return 1 end
@@ -63,6 +70,49 @@ class RedPacketClaimUnitTest {
         when(redis.opsForHash()).thenReturn(hash);
         when(hash.get(keys.get(1), "7")).thenAnswer(call -> lua.get("records").get("7").tojstring());
         return new RedPacketServiceImpl(packets, null, null, redis, kafka, null, null, script, null, null);
+    }
+
+    @Test
+    void singlePacketHasOnlyOneEligibleReceiverEvenWithoutOptionalChecks() {
+        var service = new RedPacketValidationServiceImpl();
+        var send = new RedPacketSendRequest();
+        send.setBody(new RedPacketBody());
+        send.getBody().setTotalCount(1);
+        send.setSessionType(0);
+        send.setSenderId(5L);
+        send.setReceiverId(7L);
+        assertEquals(List.of(7L), service.validateSendPermission(send));
+        send.setReceiverId(5L);
+        assertThrows(BusinessException.class, () -> service.validateSendPermission(send));
+    }
+
+    @Test
+    void groupRequiresSnapshotContainingSenderAndEnoughMembers() {
+        var client = mock(UserServiceClient.class);
+        var service = new RedPacketValidationServiceImpl();
+        ReflectionTestUtils.setField(service, "userServiceClient", client);
+        var send = new RedPacketSendRequest();
+        send.setSessionId(91L);
+        send.setSessionType(1);
+        send.setSenderId(5L);
+        send.setBody(new RedPacketBody());
+        send.getBody().setTotalCount(2);
+        when(client.activeGroupMembers(91L)).thenReturn(List.of(), List.of(7L, 9L), List.of(5L, 7L));
+        assertThrows(BusinessException.class, () -> service.validateSendPermission(send));
+        assertThrows(BusinessException.class, () -> service.validateSendPermission(send));
+        assertEquals(List.of(5L, 7L), service.validateSendPermission(send));
+        send.getBody().setTotalCount(3);
+        assertThrows(BusinessException.class, () -> service.validateSendPermission(send));
+    }
+
+    @Test
+    void outsiderCannotPopOrProduceSettlement() {
+        var service = withPool("125");
+        lua.load("allowed = {['8']=true}").call();
+        assertThrows(BusinessException.class, () -> service.receiveRedPacket(request));
+        assertEquals("125", lua.get("pool").get(1).tojstring());
+        assertTrue(lua.get("records").get("7").isnil());
+        verifyNoInteractions(kafka);
     }
 
     @Test

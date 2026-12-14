@@ -8,9 +8,11 @@ mvn -B -ntp -s config/maven-settings.xml -gs config/maven-settings.xml "-Dmaven.
 
 首次构建从 Maven Central 下载依赖，包括仅在测试中使用的 LuaJ。缓存齐全后加 `-o` 即可离线运行。配置沿用根 POM 的 `offline-tests`，仅选择 `*UnitTest`，不启动 Spring Boot 服务或外部中间件。其他依赖环境的启动测试未选入，不计入通过或跳过数。
 
+本次离线验证在 Windows 上为测试 JVM 显式加载了 Mockito 使用的 Byte Buddy 代理。若动态挂接失败，可在上面的 Maven 命令中追加 `"-DargLine=-javaagent:$agent"`，其中 `$agent` 为本地缓存中 `byte-buddy-agent-1.17.8.jar` 的绝对路径。
+
 ## 验证结果
 
-8 个 reactor 项目构建成功，生成 Common 普通 JAR 和 6 个服务 JAR。**44 项执行，44 项通过，失败、错误、跳过均为 0**。
+8 个 reactor 项目构建成功，生成 Common 普通 JAR 和 6 个服务 JAR。**55 项执行，55 项通过，失败、错误、跳过均为 0**。
 
 | 测试类 | 用例 | 主要断言 |
 | --- | ---: | --- |
@@ -18,15 +20,17 @@ mvn -B -ntp -s config/maven-settings.xml -gs config/maven-settings.xml "-Dmaven.
 | [NettyServiceLocatorUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/loadbalancer/NettyServiceLocatorUnitTest.java) | 4 | WebSocket 端口选择、元数据缺失、无实例 |
 | [KafkaConfigurationUnitTest](../Common/src/test/java/com/shanyangcode/common/config/KafkaConfigurationUnitTest.java) | 1 | 四个服务的默认 broker 和环境变量覆盖 |
 | [FriendAcceptanceUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/FriendAcceptanceUnitTest.java) | 5 | 接受申请、双向好友、单聊会话、两名成员及通知，状态竞争、已处理或过期、第二名成员写入失败 |
+| [GroupInvitationUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/GroupInvitationUnitTest.java) | 4 | 身份与角色校验、批内去重、已有成员过滤、提交后通知和失败回滚 |
+| [RegistrationBalanceUnitTest](../UserService/src/test/java/com/shanyangcode/userservice/RegistrationBalanceUnitTest.java) | 3 | 零余额、演示余额与账户写入失败回滚 |
 | [MessageStorageUnitTest](../OfflineDataService/src/test/java/com/shanyangcode/offlinedataservice/MessageStorageUnitTest.java) | 9 | store 消费转实体、插入异常、Canal 缓存写入及批次回滚、冷热查询、翻页和离线边界 |
-| [RedPacketClaimUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketClaimUnitTest.java) | 4 | 非法领取人、重复领取不再取款、空池查库、最后一份触发领完事件 |
-| [RedPacketSettlementUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketSettlementUnitTest.java) | 10 | 明细、余额及流水，重放、主键冲突、金额不一致、零行、异常传播及回退消费位点 |
+| [RedPacketClaimUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketClaimUnitTest.java) | 7 | 单聊与群聊领取名单、Lua 拒绝越权、重复领取、空池与领完事件 |
+| [RedPacketSettlementUnitTest](../RedPacketService/src/test/java/com/shanyangcode/redpacketservice/RedPacketSettlementUnitTest.java) | 11 | 终态竞争、明细、余额及流水，重放、主键冲突、金额不一致、零行、异常传播及回退消费位点 |
 
 ## 离线测试如何验证
 
 - **连接与路由**使用 Netty EmbeddedChannel、已建立的用户绑定和服务发现替身。没有进行真实 JWT 握手、Nacos 多实例分配或跨节点投递。
-- **好友与红包事务**使用 Spring 事务代理读取业务方法的 `@Transactional`，由 `DataSourceTransactionManager` 调用模拟 JDBC 连接。测试实际断言 commit / rollback 调用，Mapper 或持久层服务为替身。数据库行锁、唯一键并发裁决和回滚后的真实数据仍需 MySQL 验证。
-- **Redis Lua**由 LuaJ 执行 `RedisConfig.receiveRedPacketScript()` 返回的脚本，在内存模拟 HEXISTS、LPOP、HSET、LLEN。测试验证脚本分支和事件参数，未测真实 Redis 并发与网络故障。
+- **注册、好友、入群与红包事务**使用 Spring 事务代理读取业务方法的 `@Transactional`，由 `DataSourceTransactionManager` 调用模拟 JDBC 连接。测试实际断言 commit / rollback 调用，Mapper 或持久层服务为替身。数据库行锁、唯一键并发裁决和回滚后的真实数据仍需 MySQL 验证。
+- **Redis Lua**由 LuaJ 执行 `RedisConfig.receiveRedPacketScript()` 返回的脚本，在内存模拟 SISMEMBER、HEXISTS、LPOP、HSET、EXPIRE、LLEN。测试验证脚本分支和事件参数，未测真实 Redis 并发与网络故障。
 - **异步链路**直接调用监听器，使用 Kafka 测试替身检查通知、结算及重试时的 seek。Canal 测试构造 INSERT 事件，执行缓存写入回调，校验 ZSet 分数、清理范围和批次确认或回滚。没有连接 broker、订阅真实 binlog 或测量端到端送达率。
 
 ## 真实联调边界

@@ -31,14 +31,6 @@ CREATE TABLE IF NOT EXISTS `red_packet_receive` (
     KEY `idx_packet_receipts` (`red_packet_id`, `received_at` DESC, `receiver_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `user_balance` (
-    `user_id` BIGINT NOT NULL,
-    `balance` BIGINT NOT NULL DEFAULT 0,
-    `created_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    `updated_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-    PRIMARY KEY (`user_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 CREATE TABLE IF NOT EXISTS `balance_log` (
     `balance_log_id` BIGINT NOT NULL,
     `user_id` BIGINT NOT NULL,

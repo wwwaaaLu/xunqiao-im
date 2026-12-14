@@ -27,6 +27,8 @@ public final class ReceiveResultConstant {
      */
     public static final int EMPTY_POOL = -2;
 
+    public static final int NO_PERMISSION = -4;
+
     // ==================== 红包完成标识 ====================
 
     /**
