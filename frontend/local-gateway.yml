@@ -1,0 +1,26 @@
+# Optional Spring Boot additional-location file for GateWay only.
+# The existing local demo launcher already supplies its own routes.
+server:
+  address: 127.0.0.1
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: UserService
+              uri: lb://UserService
+              predicates:
+                - Path=/api/user/**,/api/contact/**,/api/group,/api/group/invite
+            - id: RedPacketService
+              uri: lb://RedPacketService
+              predicates:
+                - Path=/api/chat/redPacket/send,/api/chat/redPacket/receive,/api/chat/redPacket/,/api/chat/redPacket/basic
+            - id: OfflineDataService
+              uri: lb://OfflineDataService
+              predicates:
+                - Path=/api/message/**
+            - id: AiService
+              uri: lb://AiService
+              predicates:
+                - Path=/api/ai/**
